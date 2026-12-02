@@ -127,13 +127,31 @@ def inspect_tasks(config, task_ids):
             job = cleanup.valid_job(resources.JOBS/jid)
             ctx = cleanup.load(job/'cleanup-context.private.json')
             receipt = cleanup.load(job/'cleanup.json')
-            lifecycle = cleanup.load(job/'lifecycle-private.json')
-            if not all(isinstance(value, dict) for value in (ctx, receipt, lifecycle)): continue
+            lifecycle = None
+            try:
+                lifecycle = cleanup.load(job/'lifecycle-private.json')
+            except FileNotFoundError:
+                pass
+            if not isinstance(ctx, dict) or not isinstance(receipt, dict): continue
             if (ctx.get('version') != cleanup.VERSION or ctx.get('job_id') != jid or
                     receipt.get('version') != cleanup.VERSION or receipt.get('job_id') != jid or
-                    not receipt.get('cleaned') or not receipt.get('runtime_registry_empty') or
-                    type(lifecycle.get('returncode')) is not int):
+                    not receipt.get('cleaned') or not receipt.get('runtime_registry_empty')):
                 continue
+            reboot_verified = False
+            if lifecycle is not None:
+                if not isinstance(lifecycle, dict) or type(lifecycle.get('returncode')) is not int:
+                    continue
+            else:
+                valid_bid = getattr(cleanup, 'valid_boot_id', None)
+                cur_bid_fn = getattr(cleanup, 'current_boot_id', None)
+                if not (callable(valid_bid) and callable(cur_bid_fn) and receipt.get('boot_id_changed') is True):
+                    continue
+                launch_boot = valid_bid(ctx.get('boot_id'))
+                receipt_launch = valid_bid(receipt.get('launch_boot_id'))
+                cur_boot = cur_bid_fn()
+                if not launch_boot or receipt_launch != launch_boot or not cur_boot or cur_boot == launch_boot:
+                    continue
+                reboot_verified = True
             base = cleanup.base_location(ctx['base'])
             if receipt.get('base') != str(base): continue
             with resources.transaction():
@@ -147,11 +165,16 @@ def inspect_tasks(config, task_ids):
                     try: cleanup.binding(job, other); alternative = True; break
                     except (OSError, ValueError, KeyError): pass
                 if alternative: continue
-                reason = lifecycle.get('stop_reason')
-                if reason not in ('control_heartbeat_timeout', 'training_timeout', 'cancelled'):
-                    reason = 'remote_task_ended'
+                if reboot_verified:
+                    reason = 'remote_host_rebooted'
+                    exit_code = None
+                else:
+                    reason = lifecycle.get('stop_reason')
+                    if reason not in ('control_heartbeat_timeout', 'training_timeout', 'cancelled'):
+                        reason = 'remote_task_ended'
+                    exit_code = lifecycle['returncode']
                 ended.append({'id': jid, 'verified_ended': True,
-                              'exit_code': lifecycle['returncode'], 'reason': reason,
+                              'exit_code': exit_code, 'reason': reason,
                               'finished_at': receipt.get('checked_at'),
                               'result_bundle_present': (job/'result.zip').exists()})
         except (OSError, ValueError, KeyError, TypeError):

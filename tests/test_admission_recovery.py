@@ -93,6 +93,28 @@ class OrphanRecoveryTests(unittest.TestCase):
                 self.assertNotIn('recover', ops)
                 self.assertEqual(path.read_bytes(), before)
 
+    def test_recovering_stale_supervisor_heartbeat_is_not_masked_by_control_poll(self):
+        with tempfile.TemporaryDirectory() as root:
+            f,w,path,proof,ops = self.fixture(root)
+            stale = dict(OLD_JOB, remote_phase='recovering',
+                         last_control_heartbeat_at=time.time(),
+                         remote_supervisor_heartbeat_at=2)
+            atomic(path, stale)
+            recovered = w.recover_orphans(f.node, {'busy': False})
+            self.assertEqual(recovered, [OLD_JOB['id']])
+            self.assertEqual(ops, ['inspect_tasks', 'recover'])
+
+    def test_recovering_recent_supervisor_heartbeat_or_missing_stays_fail_closed(self):
+        for mode in ('recent_supervisor', 'missing_supervisor'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root:
+                f,w,path,proof,ops = self.fixture(root)
+                rec = dict(OLD_JOB, remote_phase='recovering', last_control_heartbeat_at=time.time())
+                if mode == 'recent_supervisor':
+                    rec['remote_supervisor_heartbeat_at'] = time.time()
+                atomic(path, rec)
+                self.assertEqual(w.recover_orphans(f.node, {'busy': False}), [])
+                self.assertNotIn('recover', ops)
+
     def test_uncollected_result_bundle_stays_pending(self):
         with tempfile.TemporaryDirectory() as root:
             f,w,path,proof,ops = self.fixture(root)
@@ -192,6 +214,43 @@ class RemoteProofTests(unittest.TestCase):
                 self.assertEqual(len(rows),1)
                 self.assertEqual(rows[0]['reason'],'control_heartbeat_timeout')
                 self.assertEqual(rows[0]['result_bundle_present'],mode=='result')
+
+    def test_reboot_verified_receipt_without_lifecycle_requires_changed_boot_id(self):
+        from isolation_toolkit import compute_remote
+        boot_a = '11111111-2222-3333-4444-555555555555'
+        boot_b = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+        for mode in ('reboot_ok', 'same_boot', 'missing_boot', 'flag_false'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root:
+                root=Path(root); runtime=root/'runtime'; runtime.mkdir()
+                leases=root/'leases'; leases.mkdir(); jobs=root/'jobs'
+                jid=OLD_JOB['id']; job=jobs/jid; job.mkdir(parents=True)
+                base=root/'scratch'
+                ctx={'version':'v1','job_id':jid,'base':str(base)}
+                if mode != 'missing_boot': ctx['boot_id'] = boot_a
+                atomic(job/'cleanup-context.private.json', ctx)
+                atomic(job/'cleanup.json', {
+                    'version':'v1','job_id':jid,'base':str(base),'cleaned':True,
+                    'runtime_registry_empty':True,'checked_at':200,
+                    'boot_id_changed': mode != 'flag_false',
+                    'launch_boot_id': boot_a,
+                })
+                atomic(leases/(jid+'.json'), {'id':jid,'phase':'running'})
+                cur_boot = boot_a if mode == 'same_boot' else boot_b
+                r=types.SimpleNamespace(JOBS=jobs,LEASES=leases,valid=lambda _:None,transaction=contextlib.nullcontext)
+                c=types.SimpleNamespace(VERSION='v1',valid_job=lambda p:p,load=load,
+                    base_location=Path,associated_processes=lambda *args:[],
+                    binding=lambda *args: (_ for _ in ()).throw(ValueError()),
+                    allocation_locks=lambda *args: contextlib.nullcontext(),
+                    valid_boot_id=lambda v: v if isinstance(v,str) and len(v)==36 else None,
+                    current_boot_id=lambda: cur_boot)
+                with patch.dict('sys.modules',{'resources':r,'cleanup_recovery':c}):
+                    result=compute_remote.inspect_tasks({'runtimes':[str(runtime)]},[jid])
+                if mode == 'reboot_ok':
+                    self.assertEqual(len(result['ended']), 1)
+                    self.assertEqual(result['ended'][0]['reason'], 'remote_host_rebooted')
+                    self.assertIsNone(result['ended'][0]['exit_code'])
+                else:
+                    self.assertEqual(result, {'ended': []})
 
 
 if __name__ == '__main__':

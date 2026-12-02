@@ -231,7 +231,12 @@ class Reconciler:
             try: raw = path.read_bytes(); value = json.loads(raw)
             except FileNotFoundError: continue
             if value.get('status') in ('failed', 'cancelled', 'completed'): continue
-            times = [value.get(key, 0) for key in ('last_control_heartbeat_at', 'last_heartbeat_at', 'heartbeat_at', 'started_at', 'created_at')]
+            if (value.get('remote_phase') == 'recovering' and
+                    type(value.get('remote_supervisor_heartbeat_at')) in (int, float) and
+                    value['remote_supervisor_heartbeat_at'] > 0):
+                times = [value.get(key, 0) for key in ('remote_supervisor_heartbeat_at', 'last_heartbeat_at', 'heartbeat_at', 'started_at', 'created_at')]
+            else:
+                times = [value.get(key, 0) for key in ('last_control_heartbeat_at', 'last_heartbeat_at', 'heartbeat_at', 'started_at', 'created_at')]
             if any(type(t) not in (int, float) for t in times): continue
             if now - max(times) < 120: continue
             candidates[path.parent.name] = (path, raw)
