@@ -59,9 +59,10 @@ async function sendMessage(){
  while(sendAttempts.current.size>8)sendAttempts.current.delete(sendAttempts.current.keys().next().value);
  setDeliveries(old=>({...old,[sid]:{session:sid,status:'submitting',startedAt,operation:payload.operation_id}}));
  try{
-  await api('/api/action',payload);
+  const receipt = await api('/api/action',payload);
+  const receiptStatus = receipt?.delivery === 'queued' ? 'queued' : 'accepted';
   sendAttempts.current.delete(sid);attachments.clear(sid);
-  setDeliveries(old=>({...old,[sid]:{session:sid,status:'accepted',startedAt,elapsed:Date.now()-startedAt,operation:payload.operation_id}}));
+  setDeliveries(old=>({...old,[sid]:{session:sid,status:receiptStatus,startedAt,elapsed:Date.now()-startedAt,operation:payload.operation_id}}));
   setText(value=>currentSession.current===sid&&value===draft?'':value);refresh();
  }catch(e){
   const result=deliveryStatus(e.code);sendAttempts.current.set(sid,{...payload,status:result});setError(e.message);

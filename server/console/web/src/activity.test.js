@@ -17,6 +17,16 @@ test('complete and permission states are preserved',()=>{
   const a=presentation(session,null,state,105000);assert.equal(a.phase,phase);assert.equal(a.elapsed,12000);
  }
 });
+test('an idle remote session with a user message waits for a reply', () => {
+  const idle = {...session, status:'idle'};
+  const detail = {events:[{role:'assistant'}, {role:'user'}]};
+  const state = {session:idle.id, value:{phase:'complete', fresh:true, elapsed_ms:12000}, receivedAt:100000};
+  const pending = presentation(idle, detail, state, 105000);
+  assert.equal(pending.phase, 'awaiting_reply');
+  assert.equal(pending.elapsed, null);
+  assert.equal(presentation(idle, detail, state, 130000).phase, 'synchronizing');
+  assert.equal(presentation(idle, {events:[...detail.events, {role:'assistant'}]}, state, 105000).phase, 'complete');
+});
 test('changing sessions never displays prior session thinking',()=>{
  const state={session:'other',value:{phase:'thinking',fresh:true},receivedAt:100000};
  assert.notEqual(presentation(session,{events:[]},state,100000).phase,'thinking');

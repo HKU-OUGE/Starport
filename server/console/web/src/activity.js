@@ -3,7 +3,8 @@ export const phaseNames = {
   working: 'Working · 处理中', tool: 'Running tool · 执行工具',
   preparing_tool: 'Preparing tool · 准备工具', compacting: 'Compacting · 整理上下文',
   waiting_approval: '等待你的批准', waiting_input: '等待你的回答', queued: '已接收，等待处理',
-  complete: '本轮已完成', idle: '等待输入', error: '本轮执行失败', stopped: '已停止',
+  complete: '本轮已完成', idle: '等待输入', awaiting_reply: '等待原会话回复',
+  error: '本轮执行失败', stopped: '已停止',
   disconnected: '连接已断开', synchronizing: '正在同步状态', history: '历史记录',
 };
 
@@ -41,11 +42,20 @@ export function presentation(session, detail, state, now) {
   const value = same && state.value ? state.value : fallbackActivity(session, detail, now);
   const age = Math.max(0, now - (state?.receivedAt || now));
   const stale = same && Boolean(state.error || (state.value && (!state.value.fresh || age > 25000)));
-  const phase = stale ? (value.phase === 'disconnected' ? 'disconnected' : 'synchronizing') : value.phase;
-  const runningClock = !stale && value.timer_running;
-  const elapsed = Number.isFinite(value.elapsed_ms) ? value.elapsed_ms + (runningClock && same && state.value ? age : 0) : null;
+  let phase = stale ? (value.phase === 'disconnected' ? 'disconnected' : 'synchronizing') : value.phase;
+  const lastEvent = detail?.events?.at(-1);
+  if (session?.kind === 'remote' && session.status === 'idle' &&
+      (phase === 'idle' || phase === 'complete') && lastEvent?.role === 'user' &&
+      !detail.pending?.length && !detail.partial) {
+    phase = 'awaiting_reply';
+  }
+  const runningClock = phase !== 'awaiting_reply' && !stale && value.timer_running;
+  const elapsed = phase !== 'awaiting_reply' && Number.isFinite(value.elapsed_ms)
+    ? value.elapsed_ms + (runningClock && same && state.value ? age : 0)
+    : null;
   return {...value, phase, label:phaseNames[phase] || phaseNames.synchronizing,
-    elapsed, stale, age, timerLabel:value.timer_basis === 'reported' ? '本轮' : value.timer_basis === 'at_least' ? '至少' : '已观察',
+    elapsed, stale, age, timer_running:runningClock,
+    timerLabel:value.timer_basis === 'reported' ? '本轮' : value.timer_basis === 'at_least' ? '至少' : '已观察',
     detail:stale ? '状态暂未确认，已保留上次记录' : value.tool_name || ''};
 }
 
