@@ -79,5 +79,27 @@ class DocumentTests(unittest.TestCase):
             rows=blocks_to_events([{'type':'tool_use','name':'SendUserFile','input':{'files':[str(outside)]}}],'assistant',store,SID,[project])
             self.assertFalse(rows[1]['attachments'][0]['available'])
 
+    def test_registered_video_is_read_by_session_and_opaque_id(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            project = root / 'project'
+            project.mkdir()
+            clip = b'\x00\x00\x00\x18ftypisom' + b'example' * 12
+            (project / 'clip.mp4').write_bytes(clip)
+            events = [{'role':'tool', 'tool_name':'SendUserFile',
+                       'input':{'files':['clip.mp4', '//example.invalid/foreign.mp4']}}]
+            with patch.object(reader, 'BASE', root / 'service'), \
+                 patch.object(reader, 'context', return_value=[project]), \
+                 patch.object(reader, 'native_rpc', return_value={'events': events}):
+                files = reader.dispatch({'action':'list', 'session_id':SID})['files']
+                self.assertEqual([(f['name'], f['mime'], f['available']) for f in files],
+                                 [('clip.mp4', 'video/mp4', True)])
+                request = {'action':'media', 'session_id':SID, 'media_id':files[0]['id'],
+                           'offset':2, 'length':11}
+                media = reader.dispatch(request)['media']
+                self.assertEqual(base64.b64decode(media['data']), clip[2:13])
+                with self.assertRaisesRegex(ValueError, 'media_not_found'):
+                    reader.dispatch({**request, 'session_id':'cse_' + 'B' * 24})
+
 
 if __name__=='__main__':unittest.main()

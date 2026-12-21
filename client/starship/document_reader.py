@@ -1,5 +1,4 @@
-from bootstrap import desktop_home
-"""Read registered PDF attachments without restarting the session daemon.
+"""Read registered session attachments without restarting the session daemon.
 
 The caller supplies a session ID and opaque file ID, never a path or URL.
 Native account credentials and device metadata never leave this helper.
@@ -12,7 +11,8 @@ import sys
 from urllib.parse import unquote
 
 from artifact_reader import native_rpc
-from rich_content import MediaStore, open_regular, clean
+from bootstrap import desktop_home
+from rich_content import MIME, MediaStore, clean, open_regular
 
 HOME = Path.home()
 BASE = HOME / '.local/share/starship'
@@ -89,13 +89,22 @@ def context(sid):
     return [project, HOME / 'Starship-Training']
 
 
-def local_pdf(reference):
+def local_media(reference):
     if not isinstance(reference, str) or not 1 <= len(reference) <= 4096:
         return None
     if re.match(r'^[A-Za-z][A-Za-z0-9+.-]*:', reference) or '\x00' in reference:
         return None
     path = unquote(reference.split('#', 1)[0])
-    return path if Path(path).suffix.lower() == '.pdf' else None
+    if '\x00' in path or path.startswith(('//', '\\\\')):
+        return None
+    if re.match(r'^[A-Za-z][A-Za-z0-9+.-]*:', path):
+        return None
+    return path if Path(path).suffix.lower() in MIME else None
+
+
+def local_pdf(reference):
+    path = local_media(reference)
+    return path if path and Path(path).suffix.lower() == '.pdf' else None
 
 
 def references(events):
@@ -105,11 +114,11 @@ def references(events):
             value = event.get('input') or {}
             files = value.get('files', []) if isinstance(value, dict) else []
             if isinstance(files, list):
-                found.extend(p for p in files[:24] if local_pdf(p))
+                found.extend(p for p in files[:24] if local_media(p))
         elif event.get('role') == 'assistant':
             for match in LINK.finditer(str(event.get('text', ''))[:64000]):
                 ref = match.group(1) or match.group(2)
-                if local_pdf(ref):
+                if local_media(ref):
                     found.append(ref)
     return list(dict.fromkeys(found))[-64:]
 
@@ -126,20 +135,20 @@ def dispatch(request):
         if not roots:
             raise ValueError('document_not_on_device')
         info = store.read(sid, request.get('media_id'), roots, request.get('offset', 0), request.get('length', 0))
-        if info['mime'] != 'application/pdf' or info['size'] > MAX_PDF:
+        if info['mime'] not in MIME.values() or (info['mime'] == 'application/pdf' and info['size'] > MAX_PDF):
             raise ValueError('document_type_blocked')
         return {'ok': True, 'media': info}
     value = native_rpc({'action': 'read', 'session_id': sid})
     files = []
     for ref in references(value.get('events', [])):
-        path = local_pdf(ref)
+        path = local_media(ref)
         item = {'reference': ref, 'name': clean(Path(path).name, 160),
-                'mime': 'application/pdf', 'source': 'document', 'available': False}
+                'mime': MIME[Path(path).suffix.lower()], 'source': 'document', 'available': False}
         try:
             if not roots:
                 raise ValueError('document_not_on_device')
             registered = store.register_file(sid, path, roots)
-            if registered['size'] > MAX_PDF:
+            if registered['mime'] == 'application/pdf' and registered['size'] > MAX_PDF:
                 raise ValueError('document_size_limit')
             item.update(registered)
         except (OSError, ValueError) as exc:
