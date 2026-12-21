@@ -63,6 +63,17 @@ class Fixture:
 
 
 class ComputeSyncTests(unittest.TestCase):
+    def test_steady_reconcile_only_updates_live_status_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            fixture = Fixture(root)
+            worker = fixture.worker()
+            worker.check(fixture.node)
+            with patch('isolation_toolkit.compute_sync.atomic', wraps=atomic) as writes:
+                status = worker.check(fixture.node)
+            self.assertEqual(status['state'], 'online')
+            written = {Path(call.args[0]).name for call in writes.call_args_list}
+            self.assertEqual(written, {'profile.json', 'node-status.json'})
+
     def test_real_reconnect_and_resize_sequence(self):
         with tempfile.TemporaryDirectory() as root:
             f=Fixture(root);w=f.worker()

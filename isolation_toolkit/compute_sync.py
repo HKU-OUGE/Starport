@@ -26,13 +26,18 @@ def load(path, default=None):
     except FileNotFoundError: return default
 
 
-def atomic(path, data):
+def atomic(path, data, *, sync=True):
     path = Path(path); path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name+'.'+uuid.uuid4().hex+'.new')
-    with temp.open('x') as stream:
-        os.chmod(temp, 0o600); json.dump(data, stream, ensure_ascii=False, indent=2)
-        stream.flush(); os.fsync(stream.fileno())
-    temp.replace(path)
+    try:
+        with temp.open('x') as stream:
+            os.chmod(temp, 0o600); json.dump(data, stream, ensure_ascii=False, indent=2)
+            stream.flush()
+            if sync: os.fsync(stream.fileno())
+        temp.replace(path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
 
 
 @contextlib.contextmanager
@@ -77,7 +82,12 @@ def patch_api(path, backup_dir):
     backup.parent.mkdir(parents=True, exist_ok=True)
     if not backup.exists(): backup.write_text(old); backup.chmod(0o600)
     if path.read_text() != old: raise RuntimeError('concurrent_api_edit')
-    temp = path.with_name(path.name+'.compute-sync-new'); temp.write_text(new); temp.chmod(path.stat().st_mode & 0o777); temp.replace(path)
+    temp = path.with_name(path.name+'.compute-sync-new')
+    try:
+        temp.write_text(new); temp.chmod(path.stat().st_mode & 0o777); temp.replace(path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
     return True
 
 
@@ -280,6 +290,7 @@ class Reconciler:
     def publish(self, node, state, capacity=None):
         with self.mutex, file_lock(self.base/'pool-update.lock'):
             registry = load(self.registry)
+            before_registry = json.dumps(registry, sort_keys=True)
             entry = next(n for n in registry['nodes'] if n['name']==node['name'])
             operator = entry.get('operator_enabled', node.get('operator_enabled', True))
             entry.update(auto_managed=True, operator_enabled=operator)
@@ -297,11 +308,12 @@ class Reconciler:
             profile = load(profile_path)
             profile.update(validated=bool(operator and ready), auto_managed=True,
                            last_checked_at=state['checked_at'],max_stale_seconds=self.snapshot['max_stale_seconds'])
-            atomic(profile_path, profile)
-            atomic(self.registry, registry)
+            atomic(profile_path, profile, sync=False)
+            if json.dumps(registry, sort_keys=True) != before_registry:
+                atomic(self.registry, registry)
             self.snapshot['nodes'][node['name']] = state
             self.snapshot['updated_at'] = time.time()
-            atomic(self.status, self.snapshot)
+            atomic(self.status, self.snapshot, sync=False)
 
     def check(self, node):
         with self.mutex: previous = dict(self.snapshot['nodes'].get(node['name'], {}))
@@ -318,18 +330,25 @@ class Reconciler:
                 self.remote(node, 'limits', capacity=desired)
             with self.mutex, file_lock(self.base/'pool-update.lock'):
                 directory = self.base/node['directory']
-                old = load(directory/'capacity.json', {})
+                capacity_path = directory/'capacity.json'
+                old = load(capacity_path, {})
                 profile = load(directory/'profile.json')
+                before_profile = json.dumps(profile, sort_keys=True)
                 profile.update(max_gpus=desired['gpus'], max_parallel=desired['gpus'],cpu_budget=desired['cpus'],memory_budget_gib=desired['memory_gib'])
                 if old != desired:
                     for field in ('cpus','memory_gib'):
                         key = 'default_'+field+'_per_gpu'
                         if key in profile: profile[key] = max(1, desired[field]//max(1,desired['gpus']))
-                atomic(directory/'capacity.json', desired); atomic(directory/'profile.json', profile)
+                if old != desired or not capacity_path.exists():
+                    atomic(capacity_path, desired)
+                if json.dumps(profile, sort_keys=True) != before_profile:
+                    atomic(directory/'profile.json', profile)
                 multi_path = self.base/'multinode/operator.private.json'
                 multi = load(multi_path, {})
                 if node['name'] in multi.get('nodes', {}):
-                    multi['nodes'][node['name']].update(desired); atomic(multi_path,multi)
+                    node_multi = multi['nodes'][node['name']]
+                    if any(node_multi.get(k) != v for k, v in desired.items()):
+                        node_multi.update(desired); atomic(multi_path,multi)
                 patch_api(directory/'api.py', self.state/'api-backups')
             released = self.recover_orphans(node, health)
             released += self.recover_terminal(node)
