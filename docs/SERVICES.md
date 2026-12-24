@@ -81,3 +81,7 @@ python3 -m isolation_toolkit.compute_sync --config ../config/compute-sync.json -
 
 `ready` 是节点可用，`accepting_new_jobs` 是是否接收新任务。预留量是已分配额度，利用率是当前忙碌程度。
 GPU 空闲仍可能受 CPU、内存、资源锁或手动暂停限制。先看拒绝原因，不要直接取消其他任务。
+
+## 自动维护后的接单恢复
+
+[验收恢复组件](../compute_runtime/README.md#automatic-validation-recovery)按自动巡检回执和暂停记录匹配节点，重试前核对资源清理。多卡验收通过 NCCL 执行 GPU 归约。后续人工暂停优先。

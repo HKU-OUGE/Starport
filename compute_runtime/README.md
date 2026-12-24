@@ -69,3 +69,30 @@ python3 -m unittest discover -s tests -p test_admission_recovery.py -v
 The fixtures cover reconnect/idempotence, explicit cancellation, resource
 release, result resumption, log replication and admission ownership without
 contacting or stopping production jobs.
+
+## Automatic validation recovery
+
+The operator-side restart controller can use [restart_recovery.py](restart_recovery.py)
+to recheck a failed **automatic** restart. Call
+`requeue_validation(controller, operations)` on the current registry under its
+lock before dispatching pending operations. The controller supplies `root`,
+`nodes`, `running` and an atomic `store(operation, **changes)`. Only the latest
+matching automatic drain can return to `checking`. The external monitor records
+its instance, operation and request IDs in the private sibling directory
+`gpu-idle-recovery/attempts.json`. Manual and superseded pauses stay closed.
+
+Use `operation.get("validation_id", operation["id"])` for the validation directory.
+Keep the same ID across transport errors. After a released terminal attempt,
+recheck the cloud configuration, admission ownership, task list and idle devices
+before starting the next validation. Delays are 30 seconds, 2 minutes, 10 minutes,
+then 30 minutes. Verify `validation_complete(report, gpu_count)` and recheck
+`owns_pause(node, operation)` under the admission lock before resuming.
+The helper never issues a cloud stop or start.
+
+For a multi-GPU check, submit [nccl_probe.py](nccl_probe.py) through the isolated
+executor with one process per allocated card. Check all ranks and the triangular
+sum, then verify the artifact digests, controlled HTTPS, denied direct egress,
+denied requests on proxy failure and the resource-release receipt. A multi-GPU
+report must include `collective_backend: "nccl"`. Keep the receiver paused if
+any mandatory check is missing. Run the policy tests with
+`python3 -m unittest discover -s tests -p test_restart_recovery.py`.
