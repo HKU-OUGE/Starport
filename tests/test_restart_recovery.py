@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from compute_runtime.restart_recovery import (
-    automatic_request, owns_pause, requeue_validation, validation_complete,
+    automatic_request, owns_pause, requeue_validation, validation_complete, validation_receipt,
 )
 
 
@@ -93,3 +93,18 @@ class RecoveryTests(unittest.TestCase):
         for changed in ({'collective_backend':'gloo'}, {'cuda_devices_passed':1}, {'resources_released':False},
                         {'network':{}}, {'hashes_verified':False}):
             self.assertFalse(validation_complete({**good, **changed}, 2))
+
+    def test_resume_rereads_only_the_verified_fields_including_nccl(self):
+        raw = dict(passed=True, cuda_devices_passed=8, hashes_verified=True, resources_released=True,
+                   collective_backend='nccl', diagnostic='private',
+                   network=dict(controlled_https=True, direct_public_blocked=True,
+                                unavailable_proxy_blocked=True, detail='private'))
+        receipt = json.loads(json.dumps(validation_receipt(raw, 8)))
+        self.assertNotIn('private', json.dumps(receipt))
+        self.assertTrue(validation_complete(receipt, 8))
+        self.assertEqual(receipt.pop('collective_backend'), 'nccl')
+        with self.assertRaisesRegex(ValueError, 'validation_failed'):
+            validation_receipt(receipt, 8)
+        for count in (0, 1):
+            raw = {**receipt, 'cuda_devices_passed':count}
+            self.assertTrue(validation_complete(validation_receipt(raw, count), count))

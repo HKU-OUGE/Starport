@@ -85,7 +85,8 @@ Use `operation.get("validation_id", operation["id"])` for the validation directo
 Keep the same ID across transport errors. After a released terminal attempt,
 recheck the cloud configuration, admission ownership, task list and idle devices
 before starting the next validation. Delays are 30 seconds, 2 minutes, 10 minutes,
-then 30 minutes. Verify `validation_complete(report, gpu_count)` and recheck
+then 30 minutes. Save `validation_receipt(report, gpu_count)` in the operation.
+On resume verify `validation_complete(operation["validation"], gpu_count)` and recheck
 `owns_pause(node, operation)` under the admission lock before resuming.
 The helper never issues a cloud stop or start.
 

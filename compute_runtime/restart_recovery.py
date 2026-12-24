@@ -48,8 +48,12 @@ def owns_pause(node, op):
         return False
 
 
+NETWORK_CHECKS = ("controlled_https", "direct_public_blocked", "unavailable_proxy_blocked")
+
+
 def validation_complete(evidence, gpu_count):
-    if not isinstance(evidence, dict):
+    if (not isinstance(evidence, dict) or type(gpu_count) is not int or gpu_count < 0
+            or type(evidence.get("cuda_devices_passed")) is not int):
         return False
     network = evidence.get("network")
     return (evidence.get("passed") is True
@@ -58,8 +62,19 @@ def validation_complete(evidence, gpu_count):
             and evidence.get("hashes_verified") is True
             and evidence.get("resources_released") is True
             and isinstance(network, dict)
-            and all(network.get(key) is True for key in
-                    ("controlled_https", "direct_public_blocked", "unavailable_proxy_blocked")))
+            and all(network.get(key) is True for key in NETWORK_CHECKS))
+
+
+def validation_receipt(evidence, gpu_count):
+    """Keep the proof needed after a controller restart, without private fields."""
+    if not validation_complete(evidence, gpu_count):
+        raise ValueError("validation_failed")
+    receipt = {key: evidence[key] for key in
+               ("passed", "cuda_devices_passed", "hashes_verified", "resources_released")}
+    if gpu_count > 1:
+        receipt["collective_backend"] = evidence["collective_backend"]
+    receipt["network"] = {key: evidence["network"][key] for key in NETWORK_CHECKS}
+    return receipt
 
 
 def _closed_attempt(root, validation_id):
